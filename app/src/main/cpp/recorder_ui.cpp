@@ -116,8 +116,14 @@ Java_com_worickb_screenrecorder_MainActivity_nativeInit(JNIEnv* env, jobject thi
     g_activityObj = env->NewGlobalRef(thiz);
     g_density = density > 0.5f ? density : 2.5f;
 
-    if (!g_vg) {
-        g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
+    // Recria o contexto NanoVG caso a superficie OpenGL ES tenha sido reiniciada pelo Android
+    if (g_vg) {
+        nvgDeleteGLES3(g_vg);
+        g_vg = nullptr;
+    }
+    g_ui = ShawarmaUI::Context{};
+    g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
+    if (g_vg) {
         g_ui.InitGLES3(g_vg, g_density);
         g_ui.LoadIconFontFromMemory(ShawarmaUI::kIconFontTTF.data(),
                                     static_cast<int>(ShawarmaUI::kIconFontTTF.size()));
