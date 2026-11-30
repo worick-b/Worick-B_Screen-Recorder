@@ -57,7 +57,6 @@ jobs:
           """)
           open("app/src/main/res/drawable/ic_launcher.xml", "w").write(icon_xml)
           '
-		  
           python3 -c '
           import textwrap
           ns = bytes.fromhex("687474703a2f2f736368656d61732e616e64726f69642e636f6d2f61706b2f7265732f616e64726f6964").decode()
