@@ -78,11 +78,22 @@ jobs:
           open("app/src/main/AndroidManifest.xml", "w").write(xml)
           '
 
-      - name: Gerar Gradle Wrapper e Compilar APK
+      - name: Gerar Gradle Wrapper, Compilar e Assinar APK
         run: |
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+
+          # Gera keystore de assinatura caso nao exista e assina o APK para instalacao direta no Android
+          keytool -genkeypair -v -keystore release.keystore -alias worick -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass worick123 -keypass worick123 -dname "CN=Worick B, OU=Dev, O=WorickB, L=Maua, S=SP, C=BR"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_APK="app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk"
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks release.keystore --ks-pass pass:worick123 --key-pass pass:worick123 --out "$SIGNED_APK" aligned.apk
 
       - name: Publicar APK na Release
         uses: softprops/action-gh-release@v2
@@ -91,4 +102,4 @@ jobs:
           name: "Worick B. Screen Recorder v1.0.0"
           body: |
             Gravador de Tela + Facecam OpenGL ES 3.0 + Equalizador Biquad + Webcam PC (USB AOA / Rede) com **ShawarmaUI**.
-          files: app/build/outputs/apk/release/app-release.apk
+          files: app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk
