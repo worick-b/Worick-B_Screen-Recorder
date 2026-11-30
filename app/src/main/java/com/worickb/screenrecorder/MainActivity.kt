@@ -19,9 +19,7 @@ import javax.microedition.khronos.opengles.GL10
 class MainActivity : Activity() {
 
     companion object {
-        init {
-            System.loadLibrary("worickrecorder")
-        }
+        init { System.loadLibrary("worickrecorder") }
         const val REQ_PERMISSIONS = 1001
         const val REQ_MEDIA_PROJECTION = 1002
         const val REQ_OVERLAY = 1003
@@ -37,7 +35,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         requestAppPermissions()
 
         val density = resources.displayMetrics.density
@@ -51,15 +48,15 @@ class MainActivity : Activity() {
             }
         }.apply {
             setEGLContextClientVersion(3)
+            preserveEGLContextOnPause = true
             setRenderer(object : GLSurfaceView.Renderer {
                 override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
                     nativeInit(density)
+                    nativeSetState(RecorderService.isRecording, RecorderService.isStreamingPc)
                 }
-
                 override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
                     nativeResize(width, height)
                 }
-
                 override fun onDrawFrame(gl: GL10?) {
                     nativeRender()
                 }
@@ -68,14 +65,15 @@ class MainActivity : Activity() {
         }
 
         setContentView(glView)
+        RecorderService.stateListener = { rec, stream ->
+            glView.queueEvent { nativeSetState(rec, stream) }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         glView.onResume()
-        glView.queueEvent {
-            nativeSetState(RecorderService.isRecording, RecorderService.isStreamingPc)
-        }
+        glView.queueEvent { nativeSetState(RecorderService.isRecording, RecorderService.isStreamingPc) }
     }
 
     override fun onPause() {
@@ -83,21 +81,22 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        RecorderService.stateListener = null
+        super.onDestroy()
+    }
+
     private fun requestAppPermissions() {
-        val perms = mutableListOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
+        val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) {
-            requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
-        }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
+    }
+
+    private fun requestScreenCapture() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
     }
 
     @Suppress("unused")
@@ -108,26 +107,18 @@ class MainActivity : Activity() {
         camLockAEAF: Boolean, camMirror: Boolean,
         camX: Float, camY: Float, camScale: Float,
         camTiltX: Float, camTiltY: Float, camRotateDeg: Float, camZoom: Float,
-        camRoundnessPct: Int,
-        captureGameAudio: Boolean, captureMicAudio: Boolean,
-        eqEnabled: Boolean,
-        gameGainDb: Float, micGainDb: Float, noiseGateDb: Float,
+        camRoundnessPct: Int, captureGameAudio: Boolean, captureMicAudio: Boolean,
+        eqEnabled: Boolean, gameGainDb: Float, micGainDb: Float, noiseGateDb: Float,
         lowMidGainDb: Float, presenceGainDb: Float, airGainDb: Float,
         pcLinkMode: Int, pcPort: Int
     ) {
         RecorderService.config = RecorderService.Config(
-            resIndex, fpsIndex, bitrateMbps,
-            separateAudioTracks, floatingBubble,
-            camEnabled, camFacing, micSourceIndex,
-            camLockAEAF, camMirror,
-            camX, camY, camScale,
-            camTiltX, camTiltY, camRotateDeg, camZoom,
-            camRoundnessPct / 100f,
-            captureGameAudio, captureMicAudio,
-            eqEnabled,
-            gameGainDb, micGainDb, noiseGateDb,
-            lowMidGainDb, presenceGainDb, airGainDb,
-            pcLinkMode, pcPort
+            resIndex, fpsIndex, bitrateMbps, separateAudioTracks, floatingBubble,
+            camEnabled, camFacing, micSourceIndex, camLockAEAF, camMirror,
+            camX, camY, camScale, camTiltX, camTiltY, camRotateDeg, camZoom,
+            camRoundnessPct / 100f, captureGameAudio, captureMicAudio,
+            eqEnabled, gameGainDb, micGainDb, noiseGateDb,
+            lowMidGainDb, presenceGainDb, airGainDb, pcLinkMode, pcPort
         )
     }
 
@@ -135,23 +126,14 @@ class MainActivity : Activity() {
     fun toggleRecordingFromNative() {
         runOnUiThread {
             if (RecorderService.isRecording) {
-                val stopIntent = Intent(this, RecorderService::class.java).apply {
-                    action = RecorderService.ACTION_STOP_RECORD
-                }
-                startService(stopIntent)
-                glView.queueEvent { nativeSetState(false, RecorderService.isStreamingPc) }
+                startService(Intent(this, RecorderService::class.java).apply { action = RecorderService.ACTION_STOP_RECORD })
             } else {
                 if (RecorderService.config.floatingBubble && !Settings.canDrawOverlays(this)) {
-                    val overlayIntent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivityForResult(overlayIntent, REQ_OVERLAY)
+                    startActivityForResult(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")), REQ_OVERLAY)
                     Toast.makeText(this, "Permita a sobreposição para a Bolinha Flutuante!", Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
-                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+                requestScreenCapture()
             }
         }
     }
@@ -159,10 +141,7 @@ class MainActivity : Activity() {
     @Suppress("unused")
     fun saveInstantReplayFromNative() {
         runOnUiThread {
-            val replayIntent = Intent(this, RecorderService::class.java).apply {
-                action = RecorderService.ACTION_SAVE_REPLAY
-            }
-            startService(replayIntent)
+            startService(Intent(this, RecorderService::class.java).apply { action = RecorderService.ACTION_SAVE_REPLAY })
             Toast.makeText(this, "Replay instantâneo solicitado!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -170,36 +149,24 @@ class MainActivity : Activity() {
     @Suppress("unused")
     fun togglePcWebcamFromNative() {
         runOnUiThread {
-            val act = if (RecorderService.isStreamingPc) {
-                RecorderService.ACTION_STOP_PC_WEBCAM
-            } else {
-                RecorderService.ACTION_START_PC_WEBCAM
-            }
+            val act = if (RecorderService.isStreamingPc) RecorderService.ACTION_STOP_PC_WEBCAM else RecorderService.ACTION_START_PC_WEBCAM
             val svcIntent = Intent(this, RecorderService::class.java).apply { action = act }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svcIntent)
-            } else {
-                startService(svcIntent)
-            }
-            val nextStream = !RecorderService.isStreamingPc
-            glView.queueEvent { nativeSetState(RecorderService.isRecording, nextStream) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svcIntent) else startService(svcIntent)
         }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
+        if (requestCode == REQ_OVERLAY) {
+            if (Settings.canDrawOverlays(this)) requestScreenCapture()
+            else Toast.makeText(this, "Sobreposição negada.", Toast.LENGTH_LONG).show()
+        } else if (requestCode == REQ_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             val startIntent = Intent(this, RecorderService::class.java).apply {
                 action = RecorderService.ACTION_START_RECORD
                 putExtra(RecorderService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(RecorderService.EXTRA_RESULT_DATA, data)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(startIntent)
-            } else {
-                startService(startIntent)
-            }
-            glView.queueEvent { nativeSetState(true, RecorderService.isStreamingPc) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(startIntent) else startService(startIntent)
         }
     }
 }
