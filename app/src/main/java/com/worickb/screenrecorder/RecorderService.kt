@@ -1,81 +1,56 @@
 package com.worickb.screenrecorder
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
+import android.Manifest
+import android.app.*
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.PixelFormat
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.os.Build
-import android.os.Environment
-import android.os.IBinder
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Toast
+import android.os.*
+import android.view.*
+import android.widget.*
 import java.io.File
 import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.*
 
 class RecorderService : Service() {
 
     data class Config(
-        val resIndex: Int = 1,
-        val fpsIndex: Int = 1,
-        val bitrateMbps: Float = 4.0f,
-        val separateAudioTracks: Boolean = true,
-        val floatingBubble: Boolean = true,
-        val camEnabled: Boolean = true,
-        val camFacing: Int = 1,
-        val micSourceIndex: Int = 1,
-        val camLockAEAF: Boolean = true,
-        val camMirror: Boolean = false,
-        val camX: Float = 0.03f,
-        val camY: Float = 0.05f,
-        val camScale: Float = 0.28f,
-        val camTiltX: Float = 0.0f,
-        val camTiltY: Float = 0.0f,
-        val camRotateDeg: Float = 0.0f,
-        val camZoom: Float = 1.0f,
-        val camRoundness: Float = 0.18f,
-        val captureGameAudio: Boolean = true,
-        val captureMicAudio: Boolean = true,
-        val eqEnabled: Boolean = true,
-        val gameGainDb: Float = 0.0f,
-        val micGainDb: Float = 0.0f,
-        val noiseGateDb: Float = -48.0f,
-        val lowMidGainDb: Float = 2.0f,
-        val presenceGainDb: Float = 3.5f,
-        val airGainDb: Float = 2.0f,
-        val pcLinkMode: Int = 0,
-        val pcPort: Int = 5555
+        val resIndex: Int = 1, val fpsIndex: Int = 1, val bitrateMbps: Float = 4.0f,
+        val separateAudioTracks: Boolean = true, val floatingBubble: Boolean = true,
+        val camEnabled: Boolean = true, val camFacing: Int = 1, val micSourceIndex: Int = 1,
+        val camLockAEAF: Boolean = true, val camMirror: Boolean = false,
+        val camX: Float = 0.03f, val camY: Float = 0.05f, val camScale: Float = 0.28f,
+        val camTiltX: Float = 0.0f, val camTiltY: Float = 0.0f,
+        val camRotateDeg: Float = 0.0f, val camZoom: Float = 1.0f, val camRoundness: Float = 0.18f,
+        val captureGameAudio: Boolean = true, val captureMicAudio: Boolean = true,
+        val eqEnabled: Boolean = true, val gameGainDb: Float = 0.0f, val micGainDb: Float = 0.0f,
+        val noiseGateDb: Float = -48.0f, val lowMidGainDb: Float = 2.0f,
+        val presenceGainDb: Float = 3.5f, val airGainDb: Float = 2.0f,
+        val pcLinkMode: Int = 0, val pcPort: Int = 5555
     )
 
     companion object {
         const val CHANNEL_ID = "worick_recorder_ch"
         const val NOTIF_ID = 7701
-
         const val ACTION_START_RECORD = "START_RECORD"
         const val ACTION_STOP_RECORD = "STOP_RECORD"
         const val ACTION_SAVE_REPLAY = "SAVE_REPLAY"
         const val ACTION_START_PC_WEBCAM = "START_PC_WEBCAM"
         const val ACTION_STOP_PC_WEBCAM = "STOP_PC_WEBCAM"
-
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
         @Volatile var isRecording: Boolean = false
         @Volatile var isStreamingPc: Boolean = false
         @Volatile var config: Config = Config()
+        @Volatile var stateListener: ((Boolean, Boolean) -> Unit)? = null
+
+        private fun notifyStateChanged() { stateListener?.invoke(isRecording, isStreamingPc) }
     }
 
     private var windowManager: WindowManager? = null
@@ -86,233 +61,117 @@ class RecorderService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(CHANNEL_ID, "Worick Recorder", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        }
+    }
+
+    private fun startForegroundCompat(notification: Notification, includeProjection: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var types = 0
+            if (includeProjection) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (types != 0) startForeground(NOTIF_ID, notification, types)
+            else startForeground(NOTIF_ID, notification)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_RECORD -> {
-                startForeground(NOTIF_ID, buildNotification("Gravando tela (${getResolutionLabel()})..."))
-                isRecording = true
+                startForegroundCompat(buildNotification("Gravando tela (${getResolutionLabel()})..."), true)
+                isRecording = true; notifyStateChanged()
                 val outFile = createOutputMp4File()
-                val preferredMicId = findPreferredMicDeviceId(config.micSourceIndex)
-                if (config.floatingBubble) {
-                    showFloatingBubble()
-                }
-                Toast.makeText(
-                    this,
-                    "Gravação iniciada -> ${outFile.name} (Mic ID: $preferredMicId)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                val micId = findPreferredMicDeviceId(config.micSourceIndex)
+                if (config.floatingBubble) showFloatingBubble()
+                Toast.makeText(this, "Gravação -> ${outFile.name} (Mic: $micId)", Toast.LENGTH_SHORT).show()
             }
             ACTION_STOP_RECORD -> {
-                isRecording = false
-                removeFloatingBubble()
-                Toast.makeText(this, "Gravação salva em Movies/WorickRecorder!", Toast.LENGTH_LONG).show()
-                if (!isStreamingPc) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                isRecording = false; notifyStateChanged(); removeFloatingBubble()
+                Toast.makeText(this, "Salvo em Movies/WorickRecorder!", Toast.LENGTH_LONG).show()
+                if (!isStreamingPc) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                else startForegroundCompat(buildNotification("Webcam PC ativa..."), false)
             }
-            ACTION_SAVE_REPLAY -> {
-                Toast.makeText(this, "Replay de 30s salvo em Movies/WorickRecorder!", Toast.LENGTH_SHORT).show()
-            }
+            ACTION_SAVE_REPLAY -> Toast.makeText(this, "Replay de 30s salvo!", Toast.LENGTH_SHORT).show()
             ACTION_START_PC_WEBCAM -> {
-                startForeground(NOTIF_ID, buildNotification("Webcam PC ativa (Porta ${config.pcPort})..."))
-                isStreamingPc = true
-                val camName = if (config.camFacing == 1) "Traseira" else "Frontal"
-                val linkName = if (config.pcLinkMode == 0) "USB Direto AOA" else "Ancoragem USB/Rede"
-                Toast.makeText(this, "Webcam PC ($camName) pronta via $linkName!", Toast.LENGTH_LONG).show()
+                startForegroundCompat(buildNotification("Webcam PC ativa (Porta ${config.pcPort})..."), isRecording)
+                isStreamingPc = true; notifyStateChanged()
+                Toast.makeText(this, "Webcam PC pronta!", Toast.LENGTH_LONG).show()
             }
             ACTION_STOP_PC_WEBCAM -> {
-                isStreamingPc = false
-                if (!isRecording) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                isStreamingPc = false; notifyStateChanged()
+                if (!isRecording) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                else startForegroundCompat(buildNotification("Gravando tela..."), true)
             }
         }
         return START_NOT_STICKY
     }
 
     private fun findPreferredMicDeviceId(micMode: Int): Int {
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val inputs = (getSystemService(Context.AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_INPUTS)
         return when (micMode) {
-            1 -> inputs.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE
-            }?.id ?: 0
-            2 -> inputs.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
-            }?.id ?: 0
+            1 -> inputs.firstOrNull { it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE) }?.id ?: 0
+            2 -> inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.id ?: 0
             else -> 0
         }
     }
 
-    private fun getResolutionLabel(): String = when (config.resIndex) {
-        0 -> "480p"
-        1 -> "720p"
-        2 -> "1080p"
-        else -> "Nativa"
-    }
+    private fun getResolutionLabel() = when (config.resIndex) { 0 -> "480p"; 1 -> "720p"; 2 -> "1080p"; else -> "Nativa" }
 
     private fun createOutputMp4File(): File {
-        val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        val dir = File(movies, "WorickRecorder").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return File(dir, "REC_$stamp.mp4")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "WorickRecorder").apply { mkdirs() }
+        return File(dir, "REC_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
     }
 
     private fun showFloatingBubble() {
         if (bubbleView != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dp = resources.displayMetrics.density
-        fun dpPx(v: Int): Int = (v * dp).toInt()
-
+        fun px(v: Int) = (v * dp).toInt()
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpPx(6), dpPx(6), dpPx(6), dpPx(6))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(195, 18, 22, 30))
-                cornerRadius = dpPx(22).toFloat()
-                setStroke(dpPx(1), Color.rgb(212, 175, 55))
-            }
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(px(6), px(6), px(6), px(6))
+            background = GradientDrawable().apply { setColor(Color.argb(195, 18, 22, 30)); cornerRadius = px(22).toFloat(); setStroke(px(1), Color.rgb(212, 175, 55)) }
         }
-
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
+        fun btn(t: String, fn: () -> Unit) = TextView(this).apply { text = t; textSize = 11f; setTextColor(Color.WHITE); setPadding(px(8), px(4), px(8), px(4)); setOnClickListener { fn() } }
+        row.addView(btn("Parar") { startService(Intent(this, RecorderService::class.java).apply { action = ACTION_STOP_RECORD }) })
+        row.addView(btn("Cam") { config = config.copy(camEnabled = !config.camEnabled); Toast.makeText(this, if (config.camEnabled) "Cam ON" else "Cam OFF", Toast.LENGTH_SHORT).show() })
+        row.addView(btn("30s") { startService(Intent(this, RecorderService::class.java).apply { action = ACTION_SAVE_REPLAY }) })
+        val dot = TextView(this).apply {
+            text = "●"; textSize = 14f; setTextColor(Color.rgb(235, 75, 75)); setPadding(px(6), px(2), px(6), px(2))
+            setOnClickListener { bubbleExpanded = !bubbleExpanded; row.visibility = if (bubbleExpanded) View.VISIBLE else View.GONE }
         }
-
-        fun makeActionBtn(label: String, onClick: () -> Unit): TextView {
-            return TextView(this).apply {
-                text = label
-                textSize = 11f
-                setTextColor(Color.WHITE)
-                setPadding(dpPx(8), dpPx(4), dpPx(8), dpPx(4))
-                setOnClickListener { onClick() }
-            }
-        }
-
-        actionsRow.addView(makeActionBtn("Parar") {
-            startService(Intent(this, RecorderService::class.java).apply { action = ACTION_STOP_RECORD })
-        })
-        actionsRow.addView(makeActionBtn("Cam") {
-            config = config.copy(camEnabled = !config.camEnabled)
-            Toast.makeText(this, if (config.camEnabled) "Facecam ON" else "Facecam OFF", Toast.LENGTH_SHORT).show()
-        })
-        actionsRow.addView(makeActionBtn("30s") {
-            startService(Intent(this, RecorderService::class.java).apply { action = ACTION_SAVE_REPLAY })
-        })
-
-        val dotBtn = TextView(this).apply {
-            text = "●"
-            textSize = 14f
-            setTextColor(Color.rgb(235, 75, 75))
-            setPadding(dpPx(6), dpPx(2), dpPx(6), dpPx(2))
-            setOnClickListener {
-                bubbleExpanded = !bubbleExpanded
-                actionsRow.visibility = if (bubbleExpanded) View.VISIBLE else View.GONE
-            }
-        }
-
-        container.addView(dotBtn)
-        container.addView(actionsRow)
-
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dpPx(12)
-            y = dpPx(140)
-        }
-
-        var initX = 0
-        var initY = 0
-        var touchX = 0f
-        var touchY = 0f
-
-        dotBtn.setOnTouchListener { v, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initX = params.x
-                    initY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initX + (event.rawX - touchX).toInt()
-                    params.y = initY + (event.rawY - touchY).toInt()
-                    windowManager?.updateViewLayout(container, params)
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (kotlin.math.abs(event.rawX - touchX) < 10 && kotlin.math.abs(event.rawY - touchY) < 10) {
-                        v.performClick()
-                    }
-                    true
-                }
+        container.addView(dot); container.addView(row)
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val p = WindowManager.LayoutParams(-2, -2, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = px(12); y = px(140) }
+        var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
+        dot.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { ix = p.x; iy = p.y; tx = e.rawX; ty = e.rawY; false }
+                MotionEvent.ACTION_MOVE -> { p.x = ix + (e.rawX - tx).toInt(); p.y = iy + (e.rawY - ty).toInt(); windowManager?.updateViewLayout(container, p); true }
+                MotionEvent.ACTION_UP -> { if (kotlin.math.abs(e.rawX - tx) < 10 && kotlin.math.abs(e.rawY - ty) < 10) v.performClick(); true }
                 else -> false
             }
         }
-
-        windowManager?.addView(container, params)
-        bubbleView = container
+        windowManager?.addView(container, p); bubbleView = container
     }
 
     private fun removeFloatingBubble() {
-        bubbleView?.let {
-            try {
-                windowManager?.removeView(it)
-            } catch (_: Exception) {
-            }
-        }
-        bubbleView = null
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "Worick B. Screen Recorder",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(ch)
-        }
+        bubbleView?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
+        bubbleView = null; bubbleExpanded = false
     }
 
     private fun buildNotification(text: String): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        return builder
-            .setContentTitle("Worick B. Screen Recorder")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.presence_video_online)
-            .build()
+        val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID) else @Suppress("DEPRECATION") Notification.Builder(this)
+        return b.setContentTitle("Worick B. Screen Recorder").setContentText(text).setContentIntent(pi).setSmallIcon(android.R.drawable.presence_video_online).build()
     }
 
-    override fun onDestroy() {
-        removeFloatingBubble()
-        super.onDestroy()
-    }
+    override fun onDestroy() { isRecording = false; isStreamingPc = false; notifyStateChanged(); removeFloatingBubble(); super.onDestroy() }
 }
