@@ -10,6 +10,7 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.view.*
 import android.widget.*
@@ -56,6 +57,7 @@ class RecorderService : Service() {
     private var windowManager: WindowManager? = null
     private var bubbleView: View? = null
     private var bubbleExpanded = false
+    private var recordingSession: Mp4RecordingSession? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,14 +87,29 @@ class RecorderService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_RECORD -> {
+                val resCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
+                val resData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (resData == null) return START_NOT_STICKY
+
                 startForegroundCompat(buildNotification("Gravando tela (${getResolutionLabel()})..."), true)
-                isRecording = true; notifyStateChanged()
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val projection = mpm.getMediaProjection(resCode, resData) ?: return START_NOT_STICKY
+
                 val outFile = createOutputMp4File()
-                val micId = findPreferredMicDeviceId(config.micSourceIndex)
+                val micDevice = findPreferredMicDevice(config.micSourceIndex)
+                recordingSession = Mp4RecordingSession(this, projection, outFile, micDevice).apply { start() }
+
+                isRecording = true; notifyStateChanged()
                 if (config.floatingBubble) showFloatingBubble()
-                Toast.makeText(this, "Gravação -> ${outFile.name} (Mic: $micId)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Gravando -> ${outFile.name}", Toast.LENGTH_SHORT).show()
             }
             ACTION_STOP_RECORD -> {
+                recordingSession?.stop(); recordingSession = null
                 isRecording = false; notifyStateChanged(); removeFloatingBubble()
                 Toast.makeText(this, "Salvo em Movies/WorickRecorder!", Toast.LENGTH_LONG).show()
                 if (!isStreamingPc) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
@@ -113,12 +130,12 @@ class RecorderService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun findPreferredMicDeviceId(micMode: Int): Int {
+    private fun findPreferredMicDevice(micMode: Int): AudioDeviceInfo? {
         val inputs = (getSystemService(Context.AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_INPUTS)
         return when (micMode) {
-            1 -> inputs.firstOrNull { it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE) }?.id ?: 0
-            2 -> inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.id ?: 0
-            else -> 0
+            1 -> inputs.firstOrNull { it.type in listOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE) }
+            2 -> inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            else -> null
         }
     }
 
@@ -173,5 +190,5 @@ class RecorderService : Service() {
         return b.setContentTitle("Worick B. Screen Recorder").setContentText(text).setContentIntent(pi).setSmallIcon(android.R.drawable.presence_video_online).build()
     }
 
-    override fun onDestroy() { isRecording = false; isStreamingPc = false; notifyStateChanged(); removeFloatingBubble(); super.onDestroy() }
+    override fun onDestroy() { recordingSession?.stop(); recordingSession = null; isRecording = false; isStreamingPc = false; notifyStateChanged(); removeFloatingBubble(); super.onDestroy() }
 }
