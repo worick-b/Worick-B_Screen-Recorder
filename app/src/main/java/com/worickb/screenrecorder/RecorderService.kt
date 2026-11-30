@@ -58,6 +58,7 @@ class RecorderService : Service() {
     private var bubbleView: View? = null
     private var bubbleExpanded = false
     private var recordingSession: Mp4RecordingSession? = null
+    private var webcamServer: PcWebcamServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,10 +119,13 @@ class RecorderService : Service() {
             ACTION_SAVE_REPLAY -> Toast.makeText(this, "Replay de 30s salvo!", Toast.LENGTH_SHORT).show()
             ACTION_START_PC_WEBCAM -> {
                 startForegroundCompat(buildNotification("Webcam PC ativa (Porta ${config.pcPort})..."), isRecording)
+                val srv = PcWebcamServer(this, config.pcPort).apply { start() }
+                webcamServer = srv
                 isStreamingPc = true; notifyStateChanged()
-                Toast.makeText(this, "Webcam PC pronta!", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Webcam PC: http://${srv.getLocalIpAddress()}:${config.pcPort}", Toast.LENGTH_LONG).show()
             }
             ACTION_STOP_PC_WEBCAM -> {
+                webcamServer?.stop(); webcamServer = null
                 isStreamingPc = false; notifyStateChanged()
                 if (!isRecording) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
                 else startForegroundCompat(buildNotification("Gravando tela..."), true)
@@ -190,5 +194,5 @@ class RecorderService : Service() {
         return b.setContentTitle("Worick B. Screen Recorder").setContentText(text).setContentIntent(pi).setSmallIcon(android.R.drawable.presence_video_online).build()
     }
 
-    override fun onDestroy() { recordingSession?.stop(); recordingSession = null; isRecording = false; isStreamingPc = false; notifyStateChanged(); removeFloatingBubble(); super.onDestroy() }
+    override fun onDestroy() { recordingSession?.stop(); recordingSession = null; webcamServer?.stop(); webcamServer = null; isRecording = false; isStreamingPc = false; notifyStateChanged(); removeFloatingBubble(); super.onDestroy() }
 }
