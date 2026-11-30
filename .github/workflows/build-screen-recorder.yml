@@ -27,15 +27,8 @@ jobs:
           find tmp_sui -type f \( -name "ShawarmaUI_Android.h" -o -name "ShawarmaIcons.h" -o -name "nanovg*.h" -o -name "nanovg.c" -o -name "fontstash.h" -o -name "stb_*.h" \) -exec cp {} app/src/main/cpp/ \;
           rm -rf tmp_sui
 
-      - name: Gerar AndroidManifest.xml e strings.xml
+      - name: Gerar Recursos, Icone e AndroidManifest.xml
         run: |
-          mkdir -p app/src/main/res/values
-          cat << 'EOF' > app/src/main/res/values/strings.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="app_name">Worick B. Screen Recorder</string>
-          </resources>
-          EOF
           python3 -c '
           import textwrap
           ns = bytes.fromhex("687474703a2f2f736368656d61732e616e64726f69642e636f6d2f61706b2f7265732f616e64726f6964").decode()
@@ -52,16 +45,22 @@ jobs:
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
               <application
                   android:allowBackup="true"
                   android:hardwareAccelerated="true"
+                  android:extractNativeLibs="true"
+                  android:requestLegacyExternalStorage="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:roundIcon="@drawable/ic_launcher"
                   android:label="@string/app_name"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
                       android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize"
                       android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -78,13 +77,16 @@ jobs:
           open("app/src/main/AndroidManifest.xml", "w").write(xml)
           '
 
-      - name: Gerar Gradle Wrapper, Compilar e Assinar APK
+      - name: Configurar SDK, Compilar e Assinar APK
         run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-          # Gera keystore de assinatura caso nao exista e assina o APK para instalacao direta no Android
+          rm -f release.keystore aligned.apk
           keytool -genkeypair -v -keystore release.keystore -alias worick -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass worick123 -keypass worick123 -dname "CN=Worick B, OU=Dev, O=WorickB, L=Maua, S=SP, C=BR"
 
@@ -100,6 +102,7 @@ jobs:
         with:
           tag_name: v1.0.0
           name: "Worick B. Screen Recorder v1.0.0"
+          overwrite: true
           body: |
             Gravador de Tela + Facecam OpenGL ES 3.0 + Equalizador Biquad + Webcam PC (USB AOA / Rede) com **ShawarmaUI**.
           files: app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk
