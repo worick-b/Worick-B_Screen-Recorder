@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <array>
 
 #include "nanovg.h"
@@ -47,6 +48,7 @@ struct RecorderConfig {
 };
 
 static NVGcontext* g_vg = nullptr;
+static ShawarmaUI::Context g_ui;
 static JavaVM* g_jvm = nullptr;
 static jobject g_activityObj = nullptr;
 static int g_winW = 1080;
@@ -61,6 +63,10 @@ static std::string FmtStr(const char* fmt, float val) {
     std::array<char, 128> buf{};
     std::snprintf(buf.data(), buf.size(), fmt, val);
     return std::string(buf.data());
+}
+
+static std::string IconLabel(const char* iconUtf8, const std::string& label) {
+    return std::string(iconUtf8) + "  " + label;
 }
 
 static void callJavaAction(const char* methodName) {
@@ -112,7 +118,10 @@ Java_com_worickb_screenrecorder_MainActivity_nativeInit(JNIEnv* env, jobject thi
 
     if (!g_vg) {
         g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
-        ShawarmaUI::InitAndroid(g_vg, g_density);
+        g_ui.InitGLES3(g_vg, g_density);
+        g_ui.LoadIconFontFromMemory(ShawarmaUI::kIconFontTTF.data(),
+                                    static_cast<int>(ShawarmaUI::kIconFontTTF.size()));
+        g_ui.ApplyTheme(ShawarmaUI::Theme::TealGold);
     }
     syncConfigToJava();
 }
@@ -126,7 +135,11 @@ Java_com_worickb_screenrecorder_MainActivity_nativeResize(JNIEnv*, jobject, jint
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_worickb_screenrecorder_MainActivity_nativeTouch(JNIEnv*, jobject, jint action, jfloat x, jfloat y) {
-    ShawarmaUI::OnTouch(action, x, y);
+    int ix = static_cast<int>(x);
+    int iy = static_cast<int>(y);
+    if (action == 0) g_ui.OnTouchDown(ix, iy);
+    else if (action == 1) g_ui.OnTouchUp(ix, iy);
+    else if (action == 2) g_ui.OnTouchMove(ix, iy);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -137,185 +150,138 @@ Java_com_worickb_screenrecorder_MainActivity_nativeSetState(JNIEnv*, jobject, jb
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
-    if (!g_vg) return;
+    if (!g_vg || g_winW <= 0 || g_winH <= 0) return;
 
-    glClearColor(0.055f, 0.066f, 0.086f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    g_ui.BeginFrame(g_winW, g_winH);
 
-    nvgBeginFrame(g_vg, (float)g_winW, (float)g_winH, g_density);
-    ShawarmaUI::BeginFrame((float)g_winW, (float)g_winH, g_density);
+    ShawarmaUI::Color accentCol    = g_ui.style.accent;
+    ShawarmaUI::Color neutralBtn   = g_ui.style.secondaryBtn;
+    ShawarmaUI::Color neutralHover = g_ui.style.secondaryBtnHover;
+    ShawarmaUI::Color redDanger(185, 36, 54);
+    ShawarmaUI::Color redDangerHover(215, 48, 68);
 
-    float pad = 16.0f * g_density;
-    float curY = 20.0f * g_density;
-    float contentW = (float)g_winW - pad * 2.0f;
     bool changed = false;
+    float availDp = (g_ui.dpiScale > 0.0f) ? (g_ui.GetAvailWidth() / g_ui.dpiScale) : 360.0f;
 
-    ShawarmaUI::Label(pad, curY, "WORICK B. SCREEN RECORDER", 18.0f * g_density, true);
-    curY += 24.0f * g_density;
-    ShawarmaUI::Label(pad, curY, "GPU OpenGL ES 3.0  •  Facecam 3D  •  EQ Biquad  •  Webcam PC", 11.5f * g_density, false);
-    curY += 26.0f * g_density;
+    g_ui.TextColored(accentCol, IconLabel(ShawarmaIcons::Video, "WORICK B. SCREEN RECORDER"), true);
+    g_ui.TextColored(g_ui.style.textDim, "GPU OpenGL ES 3.0  •  Facecam 3D  •  EQ Biquad  •  Webcam PC");
+    g_ui.Spacing(4);
 
-    float btnH = 46.0f * g_density;
-    float mainBtnW = contentW * 0.66f;
-    if (ShawarmaUI::Button(pad, curY, mainBtnW, btnH,
-            g_isRecording ? "PARAR GRAVAÇÃO" : "INICIAR GRAVAÇÃO",
-            g_isRecording ? ShawarmaIcons::ICON_STOP : ShawarmaIcons::ICON_PLAY,
-            true)) {
-        callJavaAction("toggleRecordingFromNative");
+    // Botoes principais: Gravar / Parar + Replay 30s
+    int replayW = 122;
+    int mainW = std::max(140, static_cast<int>(availDp - replayW - g_ui.style.itemSpacingX));
+    if (g_isRecording) {
+        if (g_ui.Button(IconLabel(ShawarmaIcons::Square, "PARAR GRAVACAO"), mainW, 44, redDanger, redDangerHover)) {
+            callJavaAction("toggleRecordingFromNative");
+        }
+    } else {
+        if (g_ui.Button(IconLabel(ShawarmaIcons::Play, "INICIAR GRAVACAO"), mainW, 44)) {
+            callJavaAction("toggleRecordingFromNative");
+        }
     }
-    if (ShawarmaUI::Button(pad + mainBtnW + 8.0f * g_density, curY, contentW - mainBtnW - 8.0f * g_density, btnH,
-            "REPLAY 30s", ShawarmaIcons::ICON_REFRESH, false)) {
+    g_ui.SameLine();
+    if (g_ui.Button(IconLabel(ShawarmaIcons::RotateCcw, "REPLAY 30s"), replayW, 44, neutralBtn, neutralHover)) {
         callJavaAction("saveInstantReplayFromNative");
     }
-    curY += btnH + 14.0f * g_density;
 
-    const std::array<const char*, 4> tabs = {"Vídeo", "Câmera", "Áudio EQ", "Webcam PC"};
-    float tabW = contentW / 4.0f;
-    float tabH = 36.0f * g_density;
-    for (int i = 0; i < 4; ++i) {
-        if (ShawarmaUI::Button(pad + i * tabW, curY, tabW - 4.0f * g_density, tabH, tabs.at(i), -1, g_activeTab == i)) {
-            g_activeTab = i;
-        }
-    }
-    curY += tabH + 16.0f * g_density;
+    g_ui.Spacing(4);
 
-    float rowH = 38.0f * g_density;
-    float gap = 10.0f * g_density;
+    // Abas principais
+    const std::vector<std::string> tabs = {
+        IconLabel(ShawarmaIcons::Film, "Video"),
+        IconLabel(ShawarmaIcons::Camera, "Camera"),
+        IconLabel(ShawarmaIcons::Mic, "Audio EQ"),
+        IconLabel(ShawarmaIcons::Zap, "Webcam PC")
+    };
+    g_ui.TabBar(g_activeTab, tabs, 38);
+    g_ui.Spacing(4);
 
     if (g_activeTab == 0) {
-        const std::array<const char*, 4> resLabels = {"480p", "720p (Ideal)", "1080p", "Nativa"};
-        ShawarmaUI::Label(pad, curY, "Resolução de Saída:", 13.0f * g_density, true);
-        curY += 22.0f * g_density;
-        float optW = contentW / 4.0f;
-        for (int i = 0; i < 4; ++i) {
-            if (ShawarmaUI::Button(pad + i * optW, curY, optW - 4.0f * g_density, rowH, resLabels.at(i), -1, g_cfg.resIndex == i)) {
-                g_cfg.resIndex = i;
-                changed = true;
-            }
+        if (auto pVid = g_ui.Panel("Configuracoes de Video & Gravacao", accentCol)) {
+            g_ui.Text("Resolucao de Saida:", true);
+            const std::vector<std::string> resLabels = {"480p", "720p (Ideal)", "1080p", "Nativa"};
+            if (g_ui.SegmentedControl(g_cfg.resIndex, resLabels, -1, 36)) changed = true;
+
+            g_ui.Text("Taxa de Quadros (FPS):", true);
+            const std::vector<std::string> fpsLabels = {"24 FPS", "30 FPS", "60 FPS"};
+            if (g_ui.SegmentedControl(g_cfg.fpsIndex, fpsLabels, -1, 36)) changed = true;
+
+            std::string sMbps = FmtStr("Bitrate: %.1f Mbps (H.264 Hardware)", g_cfg.bitrateMbps);
+            if (g_ui.SliderFloat(g_cfg.bitrateMbps, 1.0f, 25.0f, -1, 32, sMbps)) changed = true;
+
+            if (g_ui.ToggleSwitch("Faixas de Audio Separadas (Jogo | Mic)", g_cfg.separateAudioTracks)) changed = true;
+            if (g_ui.ToggleSwitch("Bolinha Flutuante Retratil (Oculta no Video)", g_cfg.floatingBubble)) changed = true;
         }
-        curY += rowH + gap;
-
-        const std::array<const char*, 3> fpsLabels = {"24 FPS", "30 FPS", "60 FPS"};
-        ShawarmaUI::Label(pad, curY, "Taxa de Quadros (FPS):", 13.0f * g_density, true);
-        curY += 22.0f * g_density;
-        float fpsW = contentW / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            if (ShawarmaUI::Button(pad + i * fpsW, curY, fpsW - 4.0f * g_density, rowH, fpsLabels.at(i), -1, g_cfg.fpsIndex == i)) {
-                g_cfg.fpsIndex = i;
-                changed = true;
-            }
-        }
-        curY += rowH + gap;
-
-        std::string sMbps = FmtStr("Bitrate de Vídeo: %.1f Mbps (H.264 Hardware)", g_cfg.bitrateMbps);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sMbps.c_str(), &g_cfg.bitrateMbps, 1.0f, 25.0f)) changed = true;
-        curY += rowH + gap;
-
-        if (ShawarmaUI::Toggle(pad, curY, contentW, rowH, "Faixas de Áudio Separadas (Trilha 1: Jogo | Trilha 2: Mic)", &g_cfg.separateAudioTracks)) changed = true;
-        curY += rowH + gap;
-
-        if (ShawarmaUI::Toggle(pad, curY, contentW, rowH, "Bolinha Flutuante Retrátil (Oculta no Vídeo Gravado)", &g_cfg.floatingBubble)) changed = true;
     } else if (g_activeTab == 1) {
-        if (ShawarmaUI::Toggle(pad, curY, contentW, rowH, "Ativar Facecam na Gravação", &g_cfg.camEnabled)) changed = true;
-        curY += rowH + gap;
+        if (auto pCam = g_ui.Panel("Facecam 3D & Perspectiva Hardware", accentCol)) {
+            if (g_ui.ToggleSwitch("Ativar Facecam na Gravacao", g_cfg.camEnabled)) changed = true;
 
-        float halfW = (contentW - 6.0f * g_density) * 0.5f;
-        if (ShawarmaUI::Button(pad, curY, halfW, rowH, "Câmera Frontal", -1, g_cfg.camFacing == 0)) {
-            g_cfg.camFacing = 0;
-            changed = true;
+            const std::vector<std::string> camModes = {"Camera Frontal", "Camera Traseira (HD)"};
+            if (g_ui.SegmentedControl(g_cfg.camFacing, camModes, -1, 36)) changed = true;
+
+            if (g_ui.ToggleSwitch("Travar Foco / Brilho (AE/AF Lock)", g_cfg.camLockAEAF)) changed = true;
+            if (g_ui.ToggleSwitch("Espelhar Horizontalmente", g_cfg.camMirror)) changed = true;
+
+            std::string sTiltX = FmtStr("Perspectiva Horizontal X: %.2f", g_cfg.camTiltX);
+            if (g_ui.SliderFloat(g_cfg.camTiltX, -0.45f, 0.45f, -1, 30, sTiltX)) changed = true;
+
+            std::string sTiltY = FmtStr("Perspectiva Vertical Y: %.2f", g_cfg.camTiltY);
+            if (g_ui.SliderFloat(g_cfg.camTiltY, -0.45f, 0.45f, -1, 30, sTiltY)) changed = true;
+
+            std::string sRot = FmtStr("Rotacao Livre: %.0f deg", g_cfg.camRotateDeg);
+            if (g_ui.SliderFloat(g_cfg.camRotateDeg, -180.0f, 180.0f, -1, 30, sRot)) changed = true;
+
+            std::string sZoom = FmtStr("Zoom da Camera: %.2fx", g_cfg.camZoom);
+            if (g_ui.SliderFloat(g_cfg.camZoom, 1.0f, 3.0f, -1, 30, sZoom)) changed = true;
         }
-        if (ShawarmaUI::Button(pad + halfW + 6.0f * g_density, curY, halfW, rowH, "Câmera Traseira (HD)", -1, g_cfg.camFacing == 1)) {
-            g_cfg.camFacing = 1;
-            changed = true;
-        }
-        curY += rowH + gap;
-
-        if (ShawarmaUI::Toggle(pad, curY, halfW, rowH, "Travar Foco/Brilho", &g_cfg.camLockAEAF)) changed = true;
-        if (ShawarmaUI::Toggle(pad + halfW + 6.0f * g_density, curY, halfW, rowH, "Espelhar Horizontal", &g_cfg.camMirror)) changed = true;
-        curY += rowH + gap;
-
-        std::string sTiltX = FmtStr("Inclinação Horizontal (Perspectiva X): %.2f", g_cfg.camTiltX);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sTiltX.c_str(), &g_cfg.camTiltX, -0.45f, 0.45f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sTiltY = FmtStr("Inclinação Vertical (Perspectiva Y): %.2f", g_cfg.camTiltY);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sTiltY.c_str(), &g_cfg.camTiltY, -0.45f, 0.45f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sRot = FmtStr("Rotação Livre: %.0f°", g_cfg.camRotateDeg);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sRot.c_str(), &g_cfg.camRotateDeg, -180.0f, 180.0f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sZoom = FmtStr("Zoom da Câmera: %.2fx", g_cfg.camZoom);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sZoom.c_str(), &g_cfg.camZoom, 1.0f, 3.0f)) changed = true;
     } else if (g_activeTab == 2) {
-        const std::array<const char*, 3> micLabels = {"Auto", "Headset P2 / USB", "Mic Interno"};
-        ShawarmaUI::Label(pad, curY, "Entrada de Microfone:", 13.0f * g_density, true);
-        curY += 22.0f * g_density;
-        float mW = contentW / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            if (ShawarmaUI::Button(pad + i * mW, curY, mW - 4.0f * g_density, rowH, micLabels.at(i), -1, g_cfg.micSourceIndex == i)) {
-                g_cfg.micSourceIndex = i;
-                changed = true;
-            }
+        if (auto pAud = g_ui.Panel("Mixagem & Equalizador Parametrico Biquad", accentCol)) {
+            g_ui.Text("Entrada de Microfone:", true);
+            const std::vector<std::string> micLabels = {"Auto", "Headset P2 / USB", "Mic Interno"};
+            if (g_ui.SegmentedControl(g_cfg.micSourceIndex, micLabels, -1, 36)) changed = true;
+
+            if (g_ui.ToggleSwitch("Capturar Audio Interno do Jogo", g_cfg.captureGameAudio)) changed = true;
+            if (g_ui.ToggleSwitch("Capturar Microfone", g_cfg.captureMicAudio)) changed = true;
+
+            std::string sGame = FmtStr("Volume do Jogo: %+.1f dB", g_cfg.eq.gameGainDb);
+            if (g_ui.SliderFloat(g_cfg.eq.gameGainDb, -24.0f, 6.0f, -1, 30, sGame)) changed = true;
+
+            std::string sMic = FmtStr("Ganho do Microfone: %+.1f dB", g_cfg.eq.micGainDb);
+            if (g_ui.SliderFloat(g_cfg.eq.micGainDb, -12.0f, 18.0f, -1, 30, sMic)) changed = true;
+
+            g_ui.Separator();
+            if (g_ui.ToggleSwitch("Equalizador 5 Bandas + Noise Gate", g_cfg.eq.enabled)) changed = true;
+
+            std::string sGate = FmtStr("Noise Gate (Corte Ruido): %.0f dB", g_cfg.eq.noiseGateDb);
+            if (g_ui.SliderFloat(g_cfg.eq.noiseGateDb, -70.0f, -20.0f, -1, 30, sGate)) changed = true;
+
+            std::string sLow = FmtStr("EQ Corpo Voz (200 Hz): %+.1f dB", g_cfg.eq.lowMidGainDb);
+            if (g_ui.SliderFloat(g_cfg.eq.lowMidGainDb, -12.0f, 12.0f, -1, 30, sLow)) changed = true;
+
+            std::string sPres = FmtStr("EQ Clareza / Presenca (3.5 kHz): %+.1f dB", g_cfg.eq.presenceGainDb);
+            if (g_ui.SliderFloat(g_cfg.eq.presenceGainDb, -12.0f, 12.0f, -1, 30, sPres)) changed = true;
+
+            std::string sAir = FmtStr("EQ Brilho (9 kHz): %+.1f dB", g_cfg.eq.airGainDb);
+            if (g_ui.SliderFloat(g_cfg.eq.airGainDb, -12.0f, 12.0f, -1, 30, sAir)) changed = true;
         }
-        curY += rowH + gap;
-
-        float halfW = (contentW - 6.0f * g_density) * 0.5f;
-        if (ShawarmaUI::Toggle(pad, curY, halfW, rowH, "Áudio do Jogo", &g_cfg.captureGameAudio)) changed = true;
-        if (ShawarmaUI::Toggle(pad + halfW + 6.0f * g_density, curY, halfW, rowH, "Microfone", &g_cfg.captureMicAudio)) changed = true;
-        curY += rowH + gap;
-
-        std::string sGame = FmtStr("Volume do Jogo: %+.1f dB", g_cfg.eq.gameGainDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sGame.c_str(), &g_cfg.eq.gameGainDb, -24.0f, 6.0f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sMic = FmtStr("Ganho do Microfone: %+.1f dB", g_cfg.eq.micGainDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sMic.c_str(), &g_cfg.eq.micGainDb, -12.0f, 18.0f)) changed = true;
-        curY += rowH + gap;
-
-        if (ShawarmaUI::Toggle(pad, curY, contentW, rowH, "Equalizador Paramétrico 5 Bandas + Noise Gate", &g_cfg.eq.enabled)) changed = true;
-        curY += rowH + gap;
-
-        std::string sGate = FmtStr("Noise Gate (Corte Ruído): %.0f dB", g_cfg.eq.noiseGateDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sGate.c_str(), &g_cfg.eq.noiseGateDb, -70.0f, -20.0f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sLow = FmtStr("EQ Corpo Voz (200 Hz): %+.1f dB", g_cfg.eq.lowMidGainDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sLow.c_str(), &g_cfg.eq.lowMidGainDb, -12.0f, 12.0f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sPres = FmtStr("EQ Clareza / Presença (3.5 kHz): %+.1f dB", g_cfg.eq.presenceGainDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sPres.c_str(), &g_cfg.eq.presenceGainDb, -12.0f, 12.0f)) changed = true;
-        curY += rowH + gap;
-
-        std::string sAir = FmtStr("EQ Brilho (9 kHz): %+.1f dB", g_cfg.eq.airGainDb);
-        if (ShawarmaUI::Slider(pad, curY, contentW, rowH, sAir.c_str(), &g_cfg.eq.airGainDb, -12.0f, 12.0f)) changed = true;
     } else {
-        ShawarmaUI::Label(pad, curY, "Transmitir Câmera do Celular para o PC (Sem ADB):", 13.0f * g_density, true);
-        curY += 24.0f * g_density;
+        if (auto pPc = g_ui.Panel("Webcam USB / Rede para PC (Sem ADB)", accentCol)) {
+            const std::vector<std::string> linkModes = {"USB Direto (AOA)", "Ancoragem USB / Rede"};
+            if (g_ui.SegmentedControl(g_cfg.pcLinkMode, linkModes, -1, 36)) changed = true;
 
-        float halfW = (contentW - 6.0f * g_density) * 0.5f;
-        if (ShawarmaUI::Button(pad, curY, halfW, rowH, "USB Direto (AOA)", -1, g_cfg.pcLinkMode == 0)) {
-            g_cfg.pcLinkMode = 0;
-            changed = true;
-        }
-        if (ShawarmaUI::Button(pad + halfW + 6.0f * g_density, curY, halfW, rowH, "Ancoragem USB / Rede", -1, g_cfg.pcLinkMode == 1)) {
-            g_cfg.pcLinkMode = 1;
-            changed = true;
-        }
-        curY += rowH + gap;
+            g_ui.TextWrapped("• Usa a Camera Traseira ou Frontal ja com o ajuste de angulo e zoom 3D.", g_ui.style.textDim);
+            g_ui.TextWrapped("• Nao exige Opcoes de Desenvolvedor, ADB nem internet ativa.", g_ui.style.textDim);
+            g_ui.Spacing(6);
 
-        ShawarmaUI::Label(pad, curY, "• Usa a Câmera Traseira ou Frontal já com o ajuste de ângulo!", 11.5f * g_density, false);
-        curY += 20.0f * g_density;
-        ShawarmaUI::Label(pad, curY, "• Não exige Opções de Desenvolvedor nem internet ativa.", 11.5f * g_density, false);
-        curY += 28.0f * g_density;
-
-        if (ShawarmaUI::Button(pad, curY, contentW, btnH,
-                g_isStreamingPC ? "PARAR TRANSMISSÃO WEBCAM PC" : "INICIAR WEBCAM PARA PC (PORTA 5555)",
-                g_isStreamingPC ? ShawarmaIcons::ICON_STOP : ShawarmaIcons::ICON_PLAY,
-                true)) {
-            callJavaAction("togglePcWebcamFromNative");
+            if (g_isStreamingPC) {
+                if (g_ui.Button(IconLabel(ShawarmaIcons::Square, "PARAR TRANSMISSAO WEBCAM PC"), -1, 44, redDanger, redDangerHover)) {
+                    callJavaAction("togglePcWebcamFromNative");
+                }
+            } else {
+                if (g_ui.Button(IconLabel(ShawarmaIcons::Play, "INICIAR WEBCAM PC (PORTA 5555)"), -1, 44)) {
+                    callJavaAction("togglePcWebcamFromNative");
+                }
+            }
         }
     }
 
@@ -323,6 +289,5 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
         syncConfigToJava();
     }
 
-    ShawarmaUI::EndFrame();
-    nvgEndFrame(g_vg);
+    g_ui.EndFrame();
 }
