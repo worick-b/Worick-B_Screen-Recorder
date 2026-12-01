@@ -7,11 +7,6 @@
 #include <cstring>
 #include <unistd.h>
 
-namespace {
-
-using EglPresentationTimeFn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay, EGLSurface, EGLnsecsANDROID);
-EglPresentationTimeFn g_eglPresentationTime = nullptr;
-
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "WorickNativeRec", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "WorickNativeRec", __VA_ARGS__)
 
@@ -20,6 +15,9 @@ namespace WorickNative {
 namespace {
 
 constexpr EGLint EGL_RECORDABLE_ANDROID_ATTR = 0x3142;
+
+using EglPresentationTimeFn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay, EGLSurface, EGLnsecsANDROID);
+EglPresentationTimeFn g_eglPresentationTime = nullptr;
 
 GLuint CompileShader(GLenum type, std::string_view source) noexcept {
     const GLuint shader = glCreateShader(type);
