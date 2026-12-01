@@ -2,10 +2,11 @@
 
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
+#include <string_view>
 
 namespace WorickGL {
 
-inline const char* VERTEX_SHADER_SRC = R"(#version 300 es
+inline constexpr std::string_view VERTEX_SHADER_SRC = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aTexCoord;
 out vec2 vTexCoord;
@@ -16,7 +17,7 @@ void main() {
 )";
 
 // Shader de composicao: Tela do Jogo + Facecam com perspectiva/angulo e bordas arredondadas
-inline const char* COMPOSITE_FRAG_SRC = R"(#version 300 es
+inline constexpr std::string_view COMPOSITE_FRAG_SRC = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;
 
@@ -54,24 +55,19 @@ void main() {
         float dist = roundedBoxSDF(rel, boxHalf, uCornerRadius * min(boxHalf.x, boxHalf.y));
         if (dist <= uBorderWidth) {
             if (dist > 0.0) {
-                // Borda dourada sutil da facecam
                 fragColor = vec4(0.85, 0.68, 0.22, 1.0);
                 return;
             }
 
-            // Coordenada local (-1 .. +1) dentro do quadro da camera
             vec2 local = rel / max(boxHalf, vec2(0.0001));
 
-            // 1. Correcao de angulo / perspectiva (keystone 3D)
             float denom = max(0.35, 1.0 + local.x * uCamTilt.x + local.y * uCamTilt.y);
             local /= denom;
 
-            // 2. Rotacao livre
             float c = cos(uCamRotateRad);
             float s = sin(uCamRotateRad);
             local = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
 
-            // 3. Zoom + Espelhamento
             local /= max(0.5, uCamZoom);
             if (uCamMirror == 1) local.x = -local.x;
 

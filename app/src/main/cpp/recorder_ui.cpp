@@ -1,12 +1,14 @@
 #include <jni.h>
 #include <android/log.h>
 #include <GLES3/gl3.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
-#include <array>
 
 #include "nanovg.h"
 #include "nanovg_gl.h"
@@ -47,43 +49,82 @@ struct RecorderConfig {
     int pcPort = 5555;
 };
 
-static NVGcontext* g_vg = nullptr;
-static ShawarmaUI::Context g_ui;
-static JavaVM* g_jvm = nullptr;
-static jobject g_activityObj = nullptr;
-static int g_winW = 1080;
-static int g_winH = 2400;
-static float g_density = 2.625f;
-static int g_activeTab = 0;
-static bool g_isRecording = false;
-static bool g_isStreamingPC = false;
-static RecorderConfig g_cfg{};
+namespace {
 
-static std::string FmtStr(const char* fmt, float val) {
+NVGcontext* g_vg = nullptr;
+ShawarmaUI::Context g_ui;
+JavaVM* g_jvm = nullptr;
+jobject g_activityObj = nullptr;
+int g_winW = 1080;
+int g_winH = 2400;
+float g_density = 2.625f;
+int g_activeTab = 0;
+bool g_isRecording = false;
+bool g_isStreamingPC = false;
+RecorderConfig g_cfg{};
+
+std::string FmtStr(const char* fmt, float val) {
     std::array<char, 128> buf{};
     std::snprintf(buf.data(), buf.size(), fmt, val);
     return std::string(buf.data());
 }
 
-static std::string IconLabel(const char* iconUtf8, const std::string& label) {
-    return std::string(iconUtf8) + "  " + label;
+std::string IconLabel(std::string_view iconUtf8, std::string_view label) {
+    std::string out(iconUtf8);
+    out.append("  ");
+    out.append(label);
+    return out;
 }
 
-static void callJavaAction(const char* methodName) {
-    if (!g_jvm || !g_activityObj) return;
-    JNIEnv* env = nullptr;
-    if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+class JniEnvGuard {
+public:
+    JniEnvGuard() noexcept {
+        if (!g_jvm) return;
+        const jint status = g_jvm->GetEnv(reinterpret_cast<void**>(&env_), JNI_VERSION_1_6);
+        if (status == JNI_EDETACHED) {
+            if (g_jvm->AttachCurrentThread(&env_, nullptr) == JNI_OK) {
+                attached_ = true;
+            }
+        }
+    }
+    ~JniEnvGuard() {
+        if (attached_ && g_jvm) {
+            g_jvm->DetachCurrentThread();
+        }
+    }
+    [[nodiscard]] JNIEnv* Get() const noexcept { return env_; }
+private:
+    JNIEnv* env_ = nullptr;
+    bool attached_ = false;
+};
+
+void callJavaAction(const char* methodName) {
+    if (!g_activityObj) return;
+    JniEnvGuard guard;
+    JNIEnv* env = guard.Get();
+    if (!env) return;
+
     jclass cls = env->GetObjectClass(g_activityObj);
+    if (!cls) return;
     jmethodID mid = env->GetMethodID(cls, methodName, "()V");
-    if (mid) env->CallVoidMethod(g_activityObj, mid);
+    if (mid) {
+        env->CallVoidMethod(g_activityObj, mid);
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+    }
     env->DeleteLocalRef(cls);
 }
 
-static void syncConfigToJava() {
-    if (!g_jvm || !g_activityObj) return;
-    JNIEnv* env = nullptr;
-    if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+void syncConfigToJava() {
+    if (!g_activityObj) return;
+    JniEnvGuard guard;
+    JNIEnv* env = guard.Get();
+    if (!env) return;
+
     jclass cls = env->GetObjectClass(g_activityObj);
+    if (!cls) return;
     jmethodID mid = env->GetMethodID(
         cls,
         "applyNativeConfig",
@@ -93,30 +134,41 @@ static void syncConfigToJava() {
         env->CallVoidMethod(
             g_activityObj, mid,
             g_cfg.resIndex, g_cfg.fpsIndex, g_cfg.bitrateMbps,
-            (jboolean)g_cfg.separateAudioTracks, (jboolean)g_cfg.floatingBubble,
-            (jboolean)g_cfg.camEnabled, g_cfg.camFacing, g_cfg.micSourceIndex,
-            (jboolean)g_cfg.camLockAEAF, (jboolean)g_cfg.camMirror,
+            static_cast<jboolean>(g_cfg.separateAudioTracks ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(g_cfg.floatingBubble ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(g_cfg.camEnabled ? JNI_TRUE : JNI_FALSE),
+            g_cfg.camFacing, g_cfg.micSourceIndex,
+            static_cast<jboolean>(g_cfg.camLockAEAF ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(g_cfg.camMirror ? JNI_TRUE : JNI_FALSE),
             g_cfg.camX, g_cfg.camY, g_cfg.camScale,
             g_cfg.camTiltX, g_cfg.camTiltY, g_cfg.camRotateDeg, g_cfg.camZoom,
-            (jint)(g_cfg.camRoundness * 100.0f),
-            (jboolean)g_cfg.captureGameAudio, (jboolean)g_cfg.captureMicAudio,
-            (jboolean)g_cfg.eq.enabled,
+            static_cast<jint>(g_cfg.camRoundness * 100.0f),
+            static_cast<jboolean>(g_cfg.captureGameAudio ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(g_cfg.captureMicAudio ? JNI_TRUE : JNI_FALSE),
+            static_cast<jboolean>(g_cfg.eq.enabled ? JNI_TRUE : JNI_FALSE),
             g_cfg.eq.gameGainDb, g_cfg.eq.micGainDb, g_cfg.eq.noiseGateDb,
             g_cfg.eq.lowMidGainDb, g_cfg.eq.presenceGainDb, g_cfg.eq.airGainDb,
             g_cfg.pcLinkMode, g_cfg.pcPort
         );
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
     }
     env->DeleteLocalRef(cls);
 }
 
+} // namespace
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_worickb_screenrecorder_MainActivity_nativeInit(JNIEnv* env, jobject thiz, float density) {
     env->GetJavaVM(&g_jvm);
-    if (g_activityObj) env->DeleteGlobalRef(g_activityObj);
+    if (g_activityObj) {
+        env->DeleteGlobalRef(g_activityObj);
+    }
     g_activityObj = env->NewGlobalRef(thiz);
-    g_density = density > 0.5f ? density : 2.5f;
+    g_density = (density > 0.5f) ? density : 2.5f;
 
-    // Recria o contexto NanoVG caso a superficie OpenGL ES tenha sido reiniciada pelo Android
     if (g_vg) {
         nvgDeleteGLES3(g_vg);
         g_vg = nullptr;
@@ -125,8 +177,10 @@ Java_com_worickb_screenrecorder_MainActivity_nativeInit(JNIEnv* env, jobject thi
     g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
     if (g_vg) {
         g_ui.InitGLES3(g_vg, g_density);
-        g_ui.LoadIconFontFromMemory(ShawarmaUI::kIconFontTTF.data(),
-                                    static_cast<int>(ShawarmaUI::kIconFontTTF.size()));
+        g_ui.LoadIconFontFromMemory(
+            ShawarmaUI::kIconFontTTF.data(),
+            static_cast<int>(ShawarmaUI::kIconFontTTF.size())
+        );
         g_ui.ApplyTheme(ShawarmaUI::Theme::TealGold);
     }
     syncConfigToJava();
@@ -141,8 +195,8 @@ Java_com_worickb_screenrecorder_MainActivity_nativeResize(JNIEnv*, jobject, jint
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_worickb_screenrecorder_MainActivity_nativeTouch(JNIEnv*, jobject, jint action, jfloat x, jfloat y) {
-    int ix = static_cast<int>(x);
-    int iy = static_cast<int>(y);
+    const int ix = static_cast<int>(x);
+    const int iy = static_cast<int>(y);
     if (action == 0) g_ui.OnTouchDown(ix, iy);
     else if (action == 1) g_ui.OnTouchUp(ix, iy);
     else if (action == 2) g_ui.OnTouchMove(ix, iy);
@@ -160,22 +214,21 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
 
     g_ui.BeginFrame(g_winW, g_winH);
 
-    ShawarmaUI::Color accentCol    = g_ui.style.accent;
-    ShawarmaUI::Color neutralBtn   = g_ui.style.secondaryBtn;
-    ShawarmaUI::Color neutralHover = g_ui.style.secondaryBtnHover;
-    ShawarmaUI::Color redDanger(185, 36, 54);
-    ShawarmaUI::Color redDangerHover(215, 48, 68);
+    const ShawarmaUI::Color accentCol    = g_ui.style.accent;
+    const ShawarmaUI::Color neutralBtn   = g_ui.style.secondaryBtn;
+    const ShawarmaUI::Color neutralHover = g_ui.style.secondaryBtnHover;
+    const ShawarmaUI::Color redDanger(185, 36, 54);
+    const ShawarmaUI::Color redDangerHover(215, 48, 68);
 
     bool changed = false;
-    float availDp = (g_ui.dpiScale > 0.0f) ? (g_ui.GetAvailWidth() / g_ui.dpiScale) : 360.0f;
+    const float availDp = (g_ui.dpiScale > 0.0f) ? (g_ui.GetAvailWidth() / g_ui.dpiScale) : 360.0f;
 
     g_ui.TextColored(accentCol, IconLabel(ShawarmaIcons::Video, "WORICK B. SCREEN RECORDER"), true);
     g_ui.TextColored(g_ui.style.textDim, "GPU OpenGL ES 3.0  •  Facecam 3D  •  EQ Biquad  •  Webcam PC");
     g_ui.Spacing(4);
 
-    // Botoes principais: Gravar / Parar + Replay 30s
-    int replayW = 122;
-    int mainW = std::max(140, static_cast<int>(availDp - replayW - g_ui.style.itemSpacingX));
+    constexpr int replayW = 122;
+    const int mainW = std::max(140, static_cast<int>(availDp - replayW - g_ui.style.itemSpacingX));
     if (g_isRecording) {
         if (g_ui.Button(IconLabel(ShawarmaIcons::Square, "PARAR GRAVACAO"), mainW, 44, redDanger, redDangerHover)) {
             callJavaAction("toggleRecordingFromNative");
@@ -192,7 +245,6 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
 
     g_ui.Spacing(4);
 
-    // Abas principais
     const std::vector<std::string> tabs = {
         IconLabel(ShawarmaIcons::Film, "Video"),
         IconLabel(ShawarmaIcons::Camera, "Camera"),
@@ -212,7 +264,7 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
             const std::vector<std::string> fpsLabels = {"24 FPS", "30 FPS", "60 FPS"};
             if (g_ui.SegmentedControl(g_cfg.fpsIndex, fpsLabels, -1, 36)) changed = true;
 
-            std::string sMbps = FmtStr("Bitrate: %.1f Mbps (H.264 Hardware)", g_cfg.bitrateMbps);
+            const std::string sMbps = FmtStr("Bitrate: %.1f Mbps (H.264 Hardware)", g_cfg.bitrateMbps);
             if (g_ui.SliderFloat(g_cfg.bitrateMbps, 1.0f, 25.0f, -1, 32, sMbps)) changed = true;
 
             if (g_ui.ToggleSwitch("Faixas de Audio Separadas (Jogo | Mic)", g_cfg.separateAudioTracks)) changed = true;
@@ -228,16 +280,16 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
             if (g_ui.ToggleSwitch("Travar Foco / Brilho (AE/AF Lock)", g_cfg.camLockAEAF)) changed = true;
             if (g_ui.ToggleSwitch("Espelhar Horizontalmente", g_cfg.camMirror)) changed = true;
 
-            std::string sTiltX = FmtStr("Perspectiva Horizontal X: %.2f", g_cfg.camTiltX);
+            const std::string sTiltX = FmtStr("Perspectiva Horizontal X: %.2f", g_cfg.camTiltX);
             if (g_ui.SliderFloat(g_cfg.camTiltX, -0.45f, 0.45f, -1, 30, sTiltX)) changed = true;
 
-            std::string sTiltY = FmtStr("Perspectiva Vertical Y: %.2f", g_cfg.camTiltY);
+            const std::string sTiltY = FmtStr("Perspectiva Vertical Y: %.2f", g_cfg.camTiltY);
             if (g_ui.SliderFloat(g_cfg.camTiltY, -0.45f, 0.45f, -1, 30, sTiltY)) changed = true;
 
-            std::string sRot = FmtStr("Rotacao Livre: %.0f deg", g_cfg.camRotateDeg);
+            const std::string sRot = FmtStr("Rotacao Livre: %.0f deg", g_cfg.camRotateDeg);
             if (g_ui.SliderFloat(g_cfg.camRotateDeg, -180.0f, 180.0f, -1, 30, sRot)) changed = true;
 
-            std::string sZoom = FmtStr("Zoom da Camera: %.2fx", g_cfg.camZoom);
+            const std::string sZoom = FmtStr("Zoom da Camera: %.2fx", g_cfg.camZoom);
             if (g_ui.SliderFloat(g_cfg.camZoom, 1.0f, 3.0f, -1, 30, sZoom)) changed = true;
         }
     } else if (g_activeTab == 2) {
@@ -249,25 +301,25 @@ Java_com_worickb_screenrecorder_MainActivity_nativeRender(JNIEnv*, jobject) {
             if (g_ui.ToggleSwitch("Capturar Audio Interno do Jogo", g_cfg.captureGameAudio)) changed = true;
             if (g_ui.ToggleSwitch("Capturar Microfone", g_cfg.captureMicAudio)) changed = true;
 
-            std::string sGame = FmtStr("Volume do Jogo: %+.1f dB", g_cfg.eq.gameGainDb);
+            const std::string sGame = FmtStr("Volume do Jogo: %+.1f dB", g_cfg.eq.gameGainDb);
             if (g_ui.SliderFloat(g_cfg.eq.gameGainDb, -24.0f, 6.0f, -1, 30, sGame)) changed = true;
 
-            std::string sMic = FmtStr("Ganho do Microfone: %+.1f dB", g_cfg.eq.micGainDb);
+            const std::string sMic = FmtStr("Ganho do Microfone: %+.1f dB", g_cfg.eq.micGainDb);
             if (g_ui.SliderFloat(g_cfg.eq.micGainDb, -12.0f, 18.0f, -1, 30, sMic)) changed = true;
 
             g_ui.Separator();
             if (g_ui.ToggleSwitch("Equalizador 5 Bandas + Noise Gate", g_cfg.eq.enabled)) changed = true;
 
-            std::string sGate = FmtStr("Noise Gate (Corte Ruido): %.0f dB", g_cfg.eq.noiseGateDb);
+            const std::string sGate = FmtStr("Noise Gate (Corte Ruido): %.0f dB", g_cfg.eq.noiseGateDb);
             if (g_ui.SliderFloat(g_cfg.eq.noiseGateDb, -70.0f, -20.0f, -1, 30, sGate)) changed = true;
 
-            std::string sLow = FmtStr("EQ Corpo Voz (200 Hz): %+.1f dB", g_cfg.eq.lowMidGainDb);
+            const std::string sLow = FmtStr("EQ Corpo Voz (200 Hz): %+.1f dB", g_cfg.eq.lowMidGainDb);
             if (g_ui.SliderFloat(g_cfg.eq.lowMidGainDb, -12.0f, 12.0f, -1, 30, sLow)) changed = true;
 
-            std::string sPres = FmtStr("EQ Clareza / Presenca (3.5 kHz): %+.1f dB", g_cfg.eq.presenceGainDb);
+            const std::string sPres = FmtStr("EQ Clareza / Presenca (3.5 kHz): %+.1f dB", g_cfg.eq.presenceGainDb);
             if (g_ui.SliderFloat(g_cfg.eq.presenceGainDb, -12.0f, 12.0f, -1, 30, sPres)) changed = true;
 
-            std::string sAir = FmtStr("EQ Brilho (9 kHz): %+.1f dB", g_cfg.eq.airGainDb);
+            const std::string sAir = FmtStr("EQ Brilho (9 kHz): %+.1f dB", g_cfg.eq.airGainDb);
             if (g_ui.SliderFloat(g_cfg.eq.airGainDb, -12.0f, 12.0f, -1, 30, sAir)) changed = true;
         }
     } else {

@@ -1,9 +1,11 @@
 #pragma once
 
-#include <cmath>
-#include <cstdint>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <tuple>
+#include <vector>
 
 namespace WorickAudio {
 
@@ -21,19 +23,19 @@ struct Biquad {
     double a1 = 0.0, a2 = 0.0;
     double z1 = 0.0, z2 = 0.0;
 
-    void Reset() {
+    void Reset() noexcept {
         z1 = 0.0;
         z2 = 0.0;
     }
 
-    void Configure(FilterType type, double sampleRate, double freq, double q, double gainDb) {
+    void Configure(FilterType type, double sampleRate, double freq, double q, double gainDb) noexcept {
         freq = std::clamp(freq, 20.0, sampleRate * 0.45);
         q = std::max(0.1, q);
-        double A = std::pow(10.0, gainDb / 40.0);
-        double w0 = 2.0 * PI * freq / sampleRate;
-        double cosW0 = std::cos(w0);
-        double sinW0 = std::sin(w0);
-        double alpha = sinW0 / (2.0 * q);
+        const double A = std::pow(10.0, gainDb / 40.0);
+        const double w0 = 2.0 * PI * freq / sampleRate;
+        const double cosW0 = std::cos(w0);
+        const double sinW0 = std::sin(w0);
+        const double alpha = sinW0 / (2.0 * q);
 
         double a0 = 1.0;
         switch (type) {
@@ -56,7 +58,7 @@ struct Biquad {
                 break;
             }
             case FilterType::LowShelf: {
-                double sqA = 2.0 * std::sqrt(A) * alpha;
+                const double sqA = 2.0 * std::sqrt(A) * alpha;
                 b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + sqA);
                 b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0);
                 b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - sqA);
@@ -66,7 +68,7 @@ struct Biquad {
                 break;
             }
             case FilterType::HighShelf: {
-                double sqA = 2.0 * std::sqrt(A) * alpha;
+                const double sqA = 2.0 * std::sqrt(A) * alpha;
                 b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + sqA);
                 b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
                 b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - sqA);
@@ -84,9 +86,9 @@ struct Biquad {
         a2 /= a0;
     }
 
-    inline float Process(float in) {
-        double x = static_cast<double>(in);
-        double y = b0 * x + z1;
+    [[nodiscard]] inline float Process(float in) noexcept {
+        const double x = static_cast<double>(in);
+        const double y = b0 * x + z1;
         z1 = b1 * x - a1 * y + z2;
         z2 = b2 * x - a2 * y;
         return static_cast<float>(y);
@@ -107,36 +109,37 @@ struct EqParams {
 
 class MicProcessor {
 public:
-    void Configure(double sampleRate, const EqParams& p) {
+    void Configure(double sampleRate, const EqParams& p) noexcept {
         params_ = p;
         sr_ = sampleRate;
-        bands_[0].Configure(FilterType::HighPass,  sr_, p.hpFreq, 0.707, 0.0);
-        bands_[1].Configure(FilterType::Peaking,   sr_, 200.0,    1.1,   p.lowMidGainDb);
-        bands_[2].Configure(FilterType::Peaking,   sr_, 800.0,    1.2,   p.midGainDb);
-        bands_[3].Configure(FilterType::Peaking,   sr_, 3500.0,   1.3,   p.presenceGainDb);
-        bands_[4].Configure(FilterType::HighShelf, sr_, 9000.0,   0.707, p.airGainDb);
+        std::get<0>(bands_).Configure(FilterType::HighPass,  sr_, p.hpFreq, 0.707, 0.0);
+        std::get<1>(bands_).Configure(FilterType::Peaking,   sr_, 200.0,    1.1,   p.lowMidGainDb);
+        std::get<2>(bands_).Configure(FilterType::Peaking,   sr_, 800.0,    1.2,   p.midGainDb);
+        std::get<3>(bands_).Configure(FilterType::Peaking,   sr_, 3500.0,   1.3,   p.presenceGainDb);
+        std::get<4>(bands_).Configure(FilterType::HighShelf, sr_, 9000.0,   0.707, p.airGainDb);
         micLinearGain_ = std::pow(10.0f, p.micGainDb / 20.0f);
         gateThreshold_ = std::pow(10.0f, p.noiseGateDb / 20.0f);
     }
 
-    void ProcessBuffer(float* monoSamples, size_t count) {
-        for (size_t i = 0; i < count; ++i) {
-            float s = monoSamples[i] * micLinearGain_;
+    void ProcessBuffer(std::vector<float>& monoSamples) noexcept {
+        for (float& sample : monoSamples) {
+            float s = sample * micLinearGain_;
             if (params_.enabled) {
                 for (auto& b : bands_) {
                     s = b.Process(s);
                 }
-                // Envelope follower suave para Noise Gate
-                float absS = std::fabs(s);
-                if (absS > env_) env_ = 0.90f * env_ + 0.10f * absS;
-                else             env_ = 0.9992f * env_ + 0.0008f * absS;
+                const float absS = std::fabs(s);
+                if (absS > env_) {
+                    env_ = 0.90f * env_ + 0.10f * absS;
+                } else {
+                    env_ = 0.9992f * env_ + 0.0008f * absS;
+                }
 
-                float targetGate = (env_ >= gateThreshold_) ? 1.0f : 0.05f;
+                const float targetGate = (env_ >= gateThreshold_) ? 1.0f : 0.05f;
                 gateGain_ = 0.98f * gateGain_ + 0.02f * targetGate;
                 s *= gateGain_;
             }
-            // Limiter suave para evitar clipping
-            monoSamples[i] = std::tanh(s);
+            sample = std::tanh(s);
         }
     }
 

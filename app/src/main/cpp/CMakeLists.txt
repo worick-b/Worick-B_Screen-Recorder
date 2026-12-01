@@ -7,6 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(worickrecorder SHARED
     nanovg.c
     recorder_ui.cpp
+    NativeRecorder.cpp
+    recorder_jni_bridge.cpp
 )
 
 target_include_directories(worickrecorder PRIVATE
