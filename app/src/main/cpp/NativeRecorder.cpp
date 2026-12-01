@@ -111,7 +111,7 @@ bool NativeRecorder::InitVideoEncoder(const VideoParams& params) {
     AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, params.width);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, params.height);
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F000789); // COLOR_FormatSurface
+    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F000789);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_BIT_RATE, params.bitrateBps);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, params.fps);
     AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
@@ -148,6 +148,7 @@ bool NativeRecorder::InitEglAndGl() {
     EGLint major = 0;
     EGLint minor = 0;
     if (eglInitialize(eglDisplay_, &major, &minor) != EGL_TRUE) return false;
+
     g_eglPresentationTime = reinterpret_cast<EglPresentationTimeFn>(
         eglGetProcAddress("eglPresentationTimeANDROID")
     );
@@ -196,9 +197,7 @@ bool NativeRecorder::InitEglAndGl() {
 
     GLint linked = GL_FALSE;
     glGetProgramiv(glProgram_, GL_LINK_STATUS, &linked);
-    if (linked != GL_TRUE) return false;
-
-    return true;
+    return (linked == GL_TRUE);
 }
 
 void NativeRecorder::UpdateUniforms(const RenderUniforms& uniforms) noexcept {
@@ -401,4 +400,3 @@ void NativeRecorder::CleanupResources() noexcept {
 }
 
 } // namespace WorickNative
-
