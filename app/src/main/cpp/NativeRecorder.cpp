@@ -7,6 +7,11 @@
 #include <cstring>
 #include <unistd.h>
 
+namespace {
+
+using EglPresentationTimeFn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay, EGLSurface, EGLnsecsANDROID);
+EglPresentationTimeFn g_eglPresentationTime = nullptr;
+
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "WorickNativeRec", __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "WorickNativeRec", __VA_ARGS__)
 
@@ -145,6 +150,9 @@ bool NativeRecorder::InitEglAndGl() {
     EGLint major = 0;
     EGLint minor = 0;
     if (eglInitialize(eglDisplay_, &major, &minor) != EGL_TRUE) return false;
+    g_eglPresentationTime = reinterpret_cast<EglPresentationTimeFn>(
+        eglGetProcAddress("eglPresentationTimeANDROID")
+    );
 
     const std::array<EGLint, 13> cfgAttribs{
         EGL_RED_SIZE, 8,
