@@ -1,4 +1,114 @@
+package com.worickb.screenrecorder
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.ParcelFileDescriptor
+import android.util.DisplayMetrics
+import android.view.Surface
+import android.view.WindowManager
+import java.util.concurrent.atomic.AtomicBoolean
+
+class Mp4RecordingSession(
+    private val context: Context,
+    private val projection: MediaProjection,
+    private val outputPfd: ParcelFileDescriptor,
+    private val onProjectionStopped: () -> Unit
+) {
+    private external fun nativeStart(fd: Int, width: Int, height: Int, fps: Int, bitrateBps: Int): Boolean
+    private external fun nativeGetScreenTexId(): Int
+    private external fun nativeGetCamTexId(): Int
+    private external fun nativeRenderFrame(
+        ptsNs: Long,
+        screenMat: FloatArray,
+        camMat: FloatArray,
+        camEnabled: Boolean,
+        camMirror: Boolean,
+        camX: Float, camY: Float, camW: Float, camH: Float,
+        camTiltX: Float, camTiltY: Float,
+        camRotateDeg: Float, camZoom: Float, cornerRadius: Float
+    )
+    private external fun nativeStop()
+
+    private val renderThread = HandlerThread("WorickNativeGLThread").apply { start() }
+    private val renderHandler = Handler(renderThread.looper)
+
+    private var virtualDisplay: VirtualDisplay? = null
+    private var cameraHelper: CameraHelper? = null
+
+    private var screenSt: SurfaceTexture? = null
+    private var camSt: SurfaceTexture? = null
+    private var screenSurface: Surface? = null
+    private var camSurface: Surface? = null
+
+    private val screenFrameReady = AtomicBoolean(false)
+    private val camFrameReady = AtomicBoolean(false)
+    private val screenMat = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val camMat = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+
+    @Volatile private var running = false
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            onProjectionStopped()
+        }
+    }
+
+    fun start(): Boolean {
+        val cfg = RecorderService.config
+        val (w, h, dpi) = computeVideoDimensions(cfg.resIndex)
+        val fps = when (cfg.fpsIndex) { 0 -> 24; 2 -> 60; else -> 30 }
+        val bitrate = (cfg.bitrateMbps * 1_000_000f).toInt()
+
+        projection.registerCallback(projectionCallback, renderHandler)
+
+        val initDone = AtomicBoolean(false)
+        val initSuccess = AtomicBoolean(false)
+
+        renderHandler.post {
+            val ok = nativeStart(outputPfd.fd, w, h, fps, bitrate)
+            if (ok) {
+                nativeRenderFrame(
+                    System.nanoTime(), screenMat, camMat,
+                    false, false, 0f, 0f, 0.28f, 0.21f, 0f, 0f, 0f, 1f, 0.18f
+                )
+                val sTex = nativeGetScreenTexId()
+                val cTex = nativeGetCamTexId()
+
+                screenSt = SurfaceTexture(sTex).apply {
+                    setDefaultBufferSize(w, h)
+                    setOnFrameAvailableListener({ screenFrameReady.set(true) }, renderHandler)
+                }
+                camSt = SurfaceTexture(cTex).apply {
+                    setDefaultBufferSize(640, 480)
+                    setOnFrameAvailableListener({ camFrameReady.set(true) }, renderHandler)
+                }
+                screenSurface = Surface(screenSt)
+                camSurface = Surface(camSt)
+
+                virtualDisplay = projection.createVirtualDisplay(
+                    "WorickScreen", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    screenSurface, null, renderHandler
+                )
+
+                val hasCamPerm = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (cfg.camEnabled && hasCamPerm && camSurface != null) {
+                    cameraHelper = CameraHelper(context).apply {
+                        start(cfg.camFacing == 0, cfg.camLockAEAF, camSurface!!)
+                    }
+                }
+                initSuccess.set(true)
+            }
+            initDone.set(true)
+        }
 
         val deadline = System.currentTimeMillis() + 2500L
         while (!initDone.get() && System.currentTimeMillis() < deadline) {
