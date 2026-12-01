@@ -290,7 +290,9 @@ void NativeRecorder::RenderVideoFrame(int64_t ptsNs, bool, bool) {
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    eglPresentationTimeANDROID(eglDisplay_, eglSurface_, ptsNs);
+    if (g_eglPresentationTime) {
+        g_eglPresentationTime(eglDisplay_, eglSurface_, static_cast<EGLnsecsANDROID>(ptsNs));
+    }
     eglSwapBuffers(eglDisplay_, eglSurface_);
 }
 
