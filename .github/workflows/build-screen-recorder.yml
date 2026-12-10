@@ -1,31 +1,40 @@
-name: Build Worick B. Screen Recorder APK
+name: Build
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-apk:
     runs-on: ubuntu-24.04
+
     steps:
       - name: Checkout Worick-B_Screen-Recorder
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Checkout KiraThorneUI
+        uses: actions/checkout@v6
+        with:
+          repository: worick-b/KiraThorneUI
+          path: tmp_ktui
 
       - name: Configurar Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Clonar ShawarmaUI e copiar headers + NanoVG
+      - name: Copiar headers KiraThorneUI e NanoVG
         run: |
           mkdir -p app/src/main/cpp
-          GH="https://github.com"
-          git clone --depth 1 "${GH}/worick-b/ShawarmaUI.git" tmp_sui
-          find tmp_sui -type f \( -name "ShawarmaUI_Android.h" -o -name "ShawarmaIcons.h" -o -name "nanovg*.h" -o -name "nanovg.c" -o -name "fontstash.h" -o -name "stb_*.h" \) -exec cp {} app/src/main/cpp/ \;
-          rm -rf tmp_sui
+          find tmp_ktui -type f \( -name "KiraThorneUI*.h" -o -name "KiraThorneUI_Icons.h" -o -name "nanovg*.h" -o -name "nanovg.c" -o -name "fontstash.h" -o -name "stb_*.h" \) -exec cp {} app/src/main/cpp/ \;
+          rm -rf tmp_ktui
 
       - name: Gerar Recursos, Icone e AndroidManifest.xml
         run: |
@@ -56,11 +65,8 @@ jobs:
           </vector>
           """)
           open("app/src/main/res/drawable/ic_launcher.xml", "w").write(icon_xml)
-          '
-          python3 -c '
-          import textwrap
-          ns = bytes.fromhex("687474703a2f2f736368656d61732e616e64726f69642e636f6d2f61706b2f7265732f616e64726f6964").decode()
-          xml = textwrap.dedent(f"""\
+
+          manifest_xml = textwrap.dedent(f"""\
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="{ns}">
               <uses-feature android:glEsVersion="0x00030000" android:required="true" />
@@ -102,31 +108,53 @@ jobs:
               </application>
           </manifest>
           """)
-          open("app/src/main/AndroidManifest.xml", "w").write(xml)
+          open("app/src/main/AndroidManifest.xml", "w").write(manifest_xml)
           '
 
-      - name: Configurar SDK, Compilar e Assinar APK
+      - name: Configurar SDK, Compilar APK
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
-          gradle wrapper --gradle-version 8.7
+          gradle wrapper --gradle-version 8.7 --no-daemon
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+          
+      - name: Upload do artefato
+        uses: actions/upload-artifact@v6
+        with:
+          name: screen-recorder-apk
+          path: app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk
+          retention-days: 7
 
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          SIGNED_APK="app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk"
+  publish-release:
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Baixar artefato
+        uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
 
-          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" aligned.apk
-          "$BUILD_TOOLS/apksigner" sign --ks release.keystore --ks-pass pass:worick123 --key-pass pass:worick123 --out "$SIGNED_APK" aligned.apk
+      - name: Gerar checksum SHA256
+        run: sha256sum Worick-B-Screen-Recorder-v1.0.0.apk > sha256sums.txt
+
+      - name: Gerar comprovante de origem (Attestation)
+        uses: actions/attest@v4
+        with:
+          subject-path: 'Worick-B-Screen-Recorder-v1.0.0.apk'
 
       - name: Publicar APK na Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v1.0.0
           name: "Build"
-          overwrite: true
           body: |
             Worick B. Screen Recorder.
-          files: app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk
+          files: |
+            Worick-B-Screen-Recorder-v1.0.0.apk
+            sha256sums.txt
