@@ -129,8 +129,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0
-          name: "Worick B. Screen Recorder v1.0.0"
+          name: "Build"
           overwrite: true
           body: |
-            Gravador de Tela + Facecam OpenGL ES 3.0 + Equalizador Biquad + Webcam PC (USB AOA / Rede) com **ShawarmaUI**.
+            Worick B. Screen Recorder.
           files: app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk
