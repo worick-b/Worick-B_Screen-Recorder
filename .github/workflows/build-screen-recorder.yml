@@ -114,10 +114,6 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-          rm -f release.keystore aligned.apk
-          keytool -genkeypair -v -keystore release.keystore -alias worick -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass worick123 -keypass worick123 -dname "CN=Worick B, OU=Dev, O=WorickB, L=Maua, S=SP, C=BR"
-
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           SIGNED_APK="app/build/outputs/apk/release/Worick-B-Screen-Recorder-v1.0.0.apk"
